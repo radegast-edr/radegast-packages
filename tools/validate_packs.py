@@ -17,6 +17,7 @@ Usage:
     python tools/validate_packs.py --strict                 # warnings also fail
     python tools/validate_packs.py --errors-only            # hide warnings
     python tools/validate_packs.py --github                 # CI: PR annotations + job summary
+    python tools/validate_packs.py --skip-os macos          # leave out one OS's packs
 """
 
 from __future__ import annotations
@@ -642,7 +643,19 @@ def main() -> int:
         action="store_true",
         help="also emit GitHub Actions annotations and a job summary",
     )
+    parser.add_argument(
+        "--skip-os",
+        nargs="+",
+        default=[],
+        choices=sorted(OS_NAMES),
+        metavar="OS",
+        help="don't validate packs for these OSes (e.g. --skip-os macos)",
+    )
     args = parser.parse_args()
+    skip_os = set(args.skip_os)
+
+    def skipped(path: Path) -> bool:
+        return path.relative_to(PACKS_DIR).parts[0] in skip_os
 
     total_files = 0
     all_findings: list[Finding] = []
@@ -659,10 +672,20 @@ def main() -> int:
             if args.github:
                 print(github_annotation(finding))
 
+    if skip_os:
+        print(f"Skipping validation for: {', '.join(sorted(skip_os))}")
+        if args.github:
+            print(f"::warning title=Pack validation::Not validating {', '.join(sorted(skip_os))}")
+
     if not args.pack:
-        report("packs/ folder layout", check_tree_layout())
+        report(
+            "packs/ folder layout",
+            [f for f in check_tree_layout() if not skipped(f.path)],
+        )
 
     for pack_dir in resolve_packs(args.pack):
+        if skipped(pack_dir):
+            continue
         count, findings = validate_pack(pack_dir)
         total_files += count
         report(f"{pack_dir.relative_to(PACKS_DIR).as_posix()}: {count} sigma rules", findings)

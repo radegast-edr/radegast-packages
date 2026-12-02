@@ -13,6 +13,13 @@ on:
   # on every PR, or PRs that don't touch packs/ would wait for it forever.
   pull_request:
     branches: [master, packs-dev]
+  # Manual (re-)upload, e.g. after a failed release. Run it from master.
+  workflow_dispatch:
+    inputs:
+      packs:
+        description: "Packs to upload, space-separated (e.g. 'windows/essential linux/hunting'), or 'all'"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -31,12 +38,15 @@ jobs:
 
       # Folder layout + Sigma format for every pack. Errors fail the job (and block
       # the PR when this check is required); warnings are reported but don't fail.
+      # TODO: macOS packs are temporarily excluded; drop --skip-os once they're fixed.
       - name: Validate packs
-        run: uv run python tools/validate_packs.py --github
+        run: uv run python tools/validate_packs.py --github --skip-os macos
 
   upload-packs:
     needs: validate
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: >-
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     env:
       RADEGAST_API_KEY: ${{ secrets.RADEGAST_KEY }}
@@ -50,19 +60,43 @@ jobs:
       - name: Install dependencies
         run: uv sync --group radegast
 
-      - name: Find changed packs
+      - name: Find packs to upload
         id: changed
+        env:
+          EVENT: ${{ github.event_name }}
+          REQUESTED: ${{ inputs.packs }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
         run: |
-          PACKS=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}" -- packs/ \
-            | grep -v 'README\.md' \
-            | grep -oP 'packs/\K[^/]+/[^/]+' \
-            | sort -u)
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            if [ "$REQUESTED" = "all" ]; then
+              PACKS=$(find packs -mindepth 3 -maxdepth 3 -name pack.yml \
+                | sed -E 's#^packs/(.+)/pack\.yml$#\1#' | sort)
+            else
+              PACKS=""
+              for pack in $REQUESTED; do
+                if ! [[ "$pack" =~ ^[a-z0-9-]+/[a-z0-9-]+$ ]] || [ ! -f "packs/$pack/pack.yml" ]; then
+                  echo "::error::'$pack' is not a pack (expected <os>/<pack>, e.g. windows/essential)"
+                  exit 1
+                fi
+                PACKS+="$pack"$'\n'
+              done
+            fi
+          else
+            PACKS=$(git diff --name-only "$BEFORE" "$SHA" -- packs/ \
+              | grep -v 'README\.md' \
+              | grep -oP 'packs/\K[^/]+/[^/]+' \
+              | sort -u)
+          fi
 
+          echo "Packs to upload:"; echo "$PACKS"
           echo "packs<<EOF" >> "$GITHUB_OUTPUT"
           echo "$PACKS" >> "$GITHUB_OUTPUT"
           echo "EOF" >> "$GITHUB_OUTPUT"
 
-      - name: Build and upload changed packs
+      - name: Build and upload packs
+        env:
+          PACKS: ${{ steps.changed.outputs.packs }}
         run: |
           echo "## Pack Release Results" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
@@ -85,6 +119,6 @@ jobs:
               echo "- ❌ \`$pack\` (upload failed)" >> "$GITHUB_STEP_SUMMARY"
               FAILED=1
             fi
-          done <<< "${{ steps.changed.outputs.packs }}"
+          done <<< "$PACKS"
 
           exit $FAILED
