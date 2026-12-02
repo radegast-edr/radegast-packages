@@ -2,16 +2,41 @@ name: Pack Release
 
 on:
   push:
-    branches: [master]
+    # master: validate, then upload. packs-dev: validate only. Its PR to master is
+    # opened by GITHUB_TOKEN, which doesn't trigger pull_request runs, so the
+    # push run is what reports the required check on that PR's head commit.
+    branches: [master, packs-dev]
     paths:
       - 'packs/**'
       - '!packs/**/README.md'
+  # No paths filter: when "Validate packs" is a required check, it must report
+  # on every PR, or PRs that don't touch packs/ would wait for it forever.
+  pull_request:
+    branches: [master, packs-dev]
 
 permissions:
   contents: read
 
 jobs:
+  validate:
+    name: Validate packs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5
+
+      - name: Install dependencies
+        run: uv sync
+
+      # Folder layout + Sigma format for every pack. Errors fail the job (and block
+      # the PR when this check is required); warnings are reported but don't fail.
+      - name: Validate packs
+        run: uv run python tools/validate_packs.py --github
+
   upload-packs:
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     env:
       RADEGAST_API_KEY: ${{ secrets.RADEGAST_KEY }}
