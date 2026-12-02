@@ -7,7 +7,7 @@ references:
    - https://github.com/defaultnamehere/cookie_crimes/
    - https://github.com/wunderwuzzi23/firefox-cookiemonster
 author: Luke Rusten
-date: 2025/04/10
+date: 2025-04-10
 tags:
    - attack.credential_access
    - attack.t1185
